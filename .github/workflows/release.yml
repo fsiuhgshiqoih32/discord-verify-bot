@@ -1,0 +1,64 @@
+name: Release
+
+# Publishing a version: bump __version__ in bot.py, add a CHANGELOG.md section, push to main.
+# This workflow notices the new version, runs the tests and publishes the GitHub release
+# (creating the vX.Y.Z tag) with a source zip attached.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' bot.py | head -n 1)
+          if [ -z "$version" ]; then echo "No __version__ in bot.py"; exit 1; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "v$version is already released; nothing to do."
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Releasing v$version."
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.v.outputs.release == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - if: steps.v.outputs.release == 'true'
+        run: |
+          pip install -r requirements.txt pytest
+          python -m pytest -q tests
+
+      - if: steps.v.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          # Release notes: the CHANGELOG.md section for this version.
+          awk -v v="$VERSION" '
+            /^## / { if (found) exit; if (index($0, "## " v " ") == 1 || $0 == "## " v) { found = 1; next } }
+            found { print }
+          ' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then echo "Release $VERSION" > notes.md; fi
+          git archive --format=zip --prefix="discord-verify-bot-$VERSION/" -o "discord-verify-bot-v$VERSION.zip" HEAD
+          gh release create "v$VERSION" "discord-verify-bot-v$VERSION.zip" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "v$VERSION" --notes-file notes.md
